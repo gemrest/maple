@@ -90,24 +90,6 @@
         }
       );
 
-      apps = forEachSystem (
-        system:
-        let
-          package = self.packages.${system}.maple;
-          maple = {
-            inherit (package) meta;
-
-            type = "app";
-            program = "${package}/bin/maple";
-          };
-        in
-        {
-          inherit maple;
-
-          default = maple;
-        }
-      );
-
       checks = forEachSystem (system: {
         inherit (self.packages.${system}) maple;
       });
