@@ -1,8 +1,7 @@
 #include "content.hh"
+#include "case.hh"
 #include "uri.hh"
-#include <algorithm>
 #include <cerrno>
-#include <cctype>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -16,8 +15,7 @@ struct Destination {
 };
 
 auto resolve(std::string_view path) -> std::optional<Destination> {
-  if (path.empty() || path.front() != '/' ||
-      path.find('\0') != std::string_view::npos) {
+  if (!path.starts_with('/')) {
     return std::nullopt;
   }
 
@@ -40,17 +38,11 @@ auto resolve(std::string_view path) -> std::optional<Destination> {
     }
 
     if (separator_offset_bytes == std::string::npos) {
-      const std::size_t extension_start_bytes = component->find_last_of('.');
-      std::string extension = extension_start_bytes == std::string::npos
-                                  ? ""
-                                  : component->substr(extension_start_bytes);
+      const std::string_view name(*component);
+      const std::size_t last_dot = name.find_last_of('.');
 
-      std::transform(extension.begin(), extension.end(), extension.begin(),
-                     [](unsigned char character) {
-                       return static_cast<char>(std::tolower(character));
-                     });
-
-      if (extension != ".gmi") {
+      if (last_dot == std::string_view::npos ||
+          !maple::matches_lowercase(name.substr(last_dot), ".gmi")) {
         return std::nullopt;
       }
 

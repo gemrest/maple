@@ -8,10 +8,6 @@
 
 namespace maple {
 inline auto parse_size(std::string_view text) -> std::optional<std::size_t> {
-  if (text.empty()) {
-    return std::nullopt;
-  }
-
   std::size_t value = 0;
   const auto [parsed_end, error] =
       std::from_chars(text.begin(), text.end(), value);

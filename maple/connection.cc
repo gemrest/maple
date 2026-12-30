@@ -100,10 +100,6 @@ auto Connection::receive(char *buffer, std::size_t size_bytes,
         SSL_read_ex(tls_session_.get(), buffer, size_bytes, &byte_count);
 
     if (result == 1) {
-      if (byte_count == 0) {
-        return false;
-      }
-
       record_progress();
 
       return true;
@@ -185,10 +181,8 @@ auto Connection::write(std::string_view response) -> bool {
 
     ERR_clear_error();
 
-    const std::size_t write_bytes =
-        std::min(response.size(), maximum_write_bytes);
     const int result = SSL_write_ex(tls_session_.get(), response.data(),
-                                    write_bytes, &byte_count);
+                                    response.size(), &byte_count);
 
     if (result != 1) {
       if (!retry(result)) {
@@ -196,10 +190,6 @@ auto Connection::write(std::string_view response) -> bool {
       }
 
       continue;
-    }
-
-    if (byte_count == 0) {
-      return false;
     }
 
     response.remove_prefix(byte_count);

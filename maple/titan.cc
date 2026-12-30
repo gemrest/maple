@@ -38,7 +38,7 @@ auto parse_upload(std::string_view header, std::string_view token,
 
   header.remove_prefix(separator_offset_bytes + 1);
 
-  while (!header.empty()) {
+  for (;;) {
     const std::size_t next_parameter_offset_bytes = header.find(';');
     const std::string_view parameter =
         header.substr(0, next_parameter_offset_bytes);
@@ -72,10 +72,6 @@ auto parse_upload(std::string_view header, std::string_view token,
     }
 
     header.remove_prefix(next_parameter_offset_bytes + 1);
-
-    if (header.empty()) {
-      return std::nullopt;
-    }
   }
 
   if (!size_bytes || !mime || *mime != "text/gemini" ||

@@ -18,15 +18,14 @@
  * SPDX-License-Identifier: GPL-3.0-only
  */
 
+#include "case.hh"
 #include "connection.hh"
 #include "content.hh"
 #include "gemini.hh"
 #include "size.hh"
 #include "titan.hh"
 #include "uri.hh"
-#include <algorithm>
 #include <cerrno>
-#include <cctype>
 #include <csignal>
 #include <cstdint>
 #include <cstdio>
@@ -71,14 +70,10 @@ auto configuration() -> std::optional<Configuration> {
     return settings;
   }
 
-  std::string value(enabled);
+  const std::string_view value(enabled);
 
-  std::transform(value.begin(), value.end(), value.begin(),
-                 [](unsigned char character) {
-                   return static_cast<char>(std::tolower(character));
-                 });
-
-  settings.titan_enabled = value == "1" || value == "true";
+  settings.titan_enabled =
+      value == "1" || maple::matches_lowercase(value, "true");
 
   if (!settings.titan_enabled) {
     return settings;

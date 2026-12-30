@@ -35,7 +35,6 @@ private:
 
   static constexpr std::chrono::seconds request_timeout{5};
   static constexpr std::chrono::seconds transfer_timeout{15};
-  static constexpr std::size_t maximum_write_bytes = 8192;
   Descriptor socket_;
   std::unique_ptr<SSL, decltype(&SSL_free)> tls_session_;
   const volatile std::sig_atomic_t &stopping_;

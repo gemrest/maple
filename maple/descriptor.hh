@@ -10,19 +10,12 @@ public:
   explicit Descriptor(int value) : value_(value) {}
 
   Descriptor(const Descriptor &) = delete;
-  auto operator=(const Descriptor &) -> Descriptor & = delete;
 
   Descriptor(Descriptor &&other) noexcept
       : value_(std::exchange(other.value_, -1)) {}
 
-  auto operator=(Descriptor &&other) noexcept -> Descriptor & {
-    if (this != &other) {
-      if (value_ >= 0) {
-        close(value_);
-      }
-
-      value_ = std::exchange(other.value_, -1);
-    }
+  auto operator=(Descriptor other) noexcept -> Descriptor & {
+    std::swap(value_, other.value_);
 
     return *this;
   }

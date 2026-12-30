@@ -1,8 +1,7 @@
 #include "uri.hh"
+#include "case.hh"
 #include "size.hh"
-#include <algorithm>
 #include <arpa/inet.h>
-#include <cctype>
 #include <cstdint>
 #include <limits>
 
@@ -60,14 +59,10 @@ auto valid_component(std::string_view text, std::string_view delimiters)
 }
 
 auto valid_authority(std::string_view authority) -> bool {
-  if (authority.empty()) {
-    return false;
-  }
-
   const std::string_view host = authority.substr(0, authority.find(':'));
   std::string_view suffix = authority.substr(host.size());
 
-  if (authority.front() == '[') {
+  if (authority.starts_with('[')) {
     const std::size_t closing_bracket_offset_bytes = authority.find(']');
 
     if (closing_bracket_offset_bytes == std::string_view::npos) {
@@ -87,7 +82,7 @@ auto valid_authority(std::string_view authority) -> bool {
     return false;
   }
 
-  if (suffix.empty()) {
+  if (suffix.empty() || suffix == ":") {
     return true;
   }
 
@@ -97,22 +92,10 @@ auto valid_authority(std::string_view authority) -> bool {
 
   suffix.remove_prefix(1);
 
-  if (suffix.empty()) {
-    return true;
-  }
-
   const auto port = maple::parse_size(suffix);
 
   return port && *port > 0 &&
          *port <= std::numeric_limits<std::uint16_t>::max();
-}
-
-auto same_scheme(std::string_view scheme, std::string_view expected) -> bool {
-  return std::equal(scheme.begin(), scheme.end(), expected.begin(),
-                    expected.end(),
-                    [](unsigned char character, char lowercase) {
-                      return std::tolower(character) == lowercase;
-                    });
 }
 } // namespace
 
@@ -121,11 +104,10 @@ auto parse_request(std::string_view url) -> std::optional<Request> {
   constexpr std::string_view scheme_separator = "://";
   const std::size_t scheme_end_bytes = url.find(scheme_separator);
   const std::string_view scheme = url.substr(0, scheme_end_bytes);
-  const bool titan = same_scheme(scheme, "titan");
+  const bool titan = matches_lowercase(scheme, "titan");
 
   if (scheme_end_bytes == std::string_view::npos ||
-      (!titan && !same_scheme(scheme, "gemini")) ||
-      url.find('#') != std::string_view::npos) {
+      (!titan && !matches_lowercase(scheme, "gemini"))) {
     return std::nullopt;
   }
 
@@ -139,15 +121,11 @@ auto parse_request(std::string_view url) -> std::optional<Request> {
 
   url.remove_prefix(authority.size());
 
-  const std::size_t query_start_bytes = url.find('?');
-  const std::string_view path = url.substr(0, query_start_bytes);
-  const std::string_view query = query_start_bytes == std::string_view::npos
-                                     ? ""
-                                     : url.substr(query_start_bytes + 1);
-
-  if (!valid_component(path, ":@/") || !valid_component(query, ":@/?")) {
+  if (!valid_component(url, ":@/?")) {
     return std::nullopt;
   }
+
+  const std::string_view path = url.substr(0, url.find('?'));
 
   return Request{titan, path.empty() ? "/" : path};
 }
