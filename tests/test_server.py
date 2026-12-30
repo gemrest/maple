@@ -377,6 +377,22 @@ class ServerTests(unittest.TestCase):
         self.upload('/new.gmi', b'NEW')
         self.assertEqual(self.request(b'gemini://localhost/new.gmi\r\n'), b'20 text/gemini\r\nNEW')
 
+    def test_upload_preserves_leftovers_after_restart(self):
+        self.start()
+
+        leftovers = [self.content / f'.maple-upload-{self.process.pid}-{sequence}' for sequence in range(2)]
+
+        for path in leftovers:
+            path.write_bytes(b'LEFTOVER')
+
+        response = self.upload('/existing.gmi', b'NEW')
+
+        self.assertTrue(response.startswith(b'20'), response)
+        self.assertEqual((self.content / 'existing.gmi').read_bytes(), b'NEW')
+
+        for path in leftovers:
+            self.assertEqual(path.read_bytes(), b'LEFTOVER')
+
     def test_missing_index(self):
         self.start()
         self.assertTrue(self.request(b'gemini://localhost/missing/\r\n').startswith(b'51'))

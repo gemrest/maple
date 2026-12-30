@@ -102,11 +102,16 @@ auto write(std::string_view path, std::string_view body) -> bool {
   }
 
   static unsigned long sequence = 0;
-  const std::string temporary_name = ".maple-upload-" +
-                                     std::to_string(getpid()) + "-" +
-                                     std::to_string(sequence++);
-  Descriptor file(openat(destination->directory.get(), temporary_name.c_str(),
-                         O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600));
+  std::string temporary_name;
+  Descriptor file(-1);
+
+  do {
+    temporary_name = ".maple-upload-" + std::to_string(getpid()) + "-" +
+                     std::to_string(sequence++);
+    file = Descriptor(openat(destination->directory.get(),
+                             temporary_name.c_str(),
+                             O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600));
+  } while (file.get() < 0 && errno == EEXIST);
 
   if (file.get() < 0) {
     return false;
