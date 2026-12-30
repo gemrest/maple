@@ -1,6 +1,4 @@
 **
 !maple/
-!maple/**
 !tests/
-!tests/*.py
 !build.ninja

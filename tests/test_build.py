@@ -19,17 +19,20 @@ class BuildTests(unittest.TestCase):
 
             build_directory = workspace / 'build'
             outputs = list(build_directory.glob('*.o')) + [build_directory / 'maple']
-            modification_times_nanoseconds = [output.stat().st_mtime_ns for output in outputs]
+            modification_times_nanoseconds = {output: output.stat().st_mtime_ns for output in outputs}
 
             subprocess.run(['ninja'], cwd=workspace, check=True, capture_output=True)
-            self.assertEqual([output.stat().st_mtime_ns for output in outputs], modification_times_nanoseconds)
+
+            for output, previous in modification_times_nanoseconds.items():
+                self.assertEqual(output.stat().st_mtime_ns, previous, output.name)
+
             os.utime(workspace / 'maple/content.hh', None)
+            subprocess.run(['ninja'], cwd=workspace, check=True, capture_output=True)
 
-            rebuild = subprocess.check_output(['ninja'], cwd=workspace, text=True)
+            rebuilt = {output.name for output, previous in modification_times_nanoseconds.items()
+                       if output.stat().st_mtime_ns != previous}
 
-            self.assertIn('maple/content.cc', rebuild)
-            self.assertIn('maple/gemini.cc', rebuild)
-            self.assertNotIn('maple/titan.cc', rebuild)
+            self.assertEqual(rebuilt, {'content.o', 'gemini.o', 'maple.o', 'maple'})
 
 if __name__ == '__main__':
     unittest.main()

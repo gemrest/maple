@@ -17,5 +17,27 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y clang ninja-build pkg-config libssl-dev
       - name: Build and Test
         run: ninja check
-      - name: Build and Test the Container Image
+      - name: Build the Container Image
         run: docker build --tag maple:test .
+      - name: Serve a Page From the Runtime Image
+        run: |
+          printf 'localhost\n' | bin/genkey
+          printf 'INDEX\n' > .maple/gmi/index.gmi
+
+          container=$(docker run --rm -d -p 127.0.0.1::1965 --user "$(id -u):$(id -g)" \
+            -v "$PWD/.maple:/maple/.maple:ro" maple:test)
+
+          trap 'docker stop "$container"' EXIT
+
+          address=$(docker port "$container" 1965/tcp)
+
+          for _ in {1..10}; do
+            if printf 'gemini://localhost/\r\n' | timeout 5 openssl s_client -quiet -connect "$address" > response; then
+              printf '20 text/gemini\r\nINDEX\n' | cmp - response
+              exit 0
+            fi
+
+            sleep 1
+          done
+
+          exit 1

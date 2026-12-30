@@ -1,8 +1,7 @@
-"""Run with MAPLE_BINARY pointing to the executable under test."""
+"""Set MAPLE_BINARY to test an executable other than build/maple."""
 
 import os
 import pathlib
-import select
 import shutil
 import signal
 import socket
@@ -15,6 +14,8 @@ import unittest
 CONFIGURATION_TIMEOUT_SECONDS = 0.5
 CONNECTION_TIMEOUT_SECONDS = 2
 IDLE_CONNECTION_TIMEOUT_SECONDS = 1
+MINIMUM_REQUEST_LIFETIME_SECONDS = 4
+MINIMUM_TRANSFER_LIFETIME_SECONDS = 14
 PROCESS_EXIT_TIMEOUT_SECONDS = 2
 QUEUED_REQUEST_TIMEOUT_SECONDS = 35
 RECEIVE_BUFFER_BYTES = 65536
@@ -66,9 +67,10 @@ class ServerTests(unittest.TestCase):
         for name in ('public.pem', 'private.pem'):
             shutil.copyfile(self.certificate_directory / name, self.directory / '.maple' / name)
 
-        self.process = None
-
-        self.addCleanup(self.stop)
+        self.environment = {
+            key: value for key, value in os.environ.items()
+            if not key.startswith('TITAN') and key != 'MAPLE_PORT'
+        }
 
     def start(self, **settings):
         with socket.socket() as reservation:
@@ -76,10 +78,7 @@ class ServerTests(unittest.TestCase):
 
             self.port = reservation.getsockname()[1]
 
-        environment = {
-            key: value for key, value in os.environ.items()
-            if not key.startswith('TITAN') and key != 'MAPLE_PORT'
-        }
+        environment = self.environment.copy()
 
         environment.update(TITAN='1', TITAN_MAX_SIZE='8192', MAPLE_PORT=str(self.port))
         environment.update(settings)
@@ -88,6 +87,9 @@ class ServerTests(unittest.TestCase):
             [str(self.binary)], cwd=self.directory, env=environment,
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
         )
+
+        self.addCleanup(self.stop)
+
         startup_deadline_seconds = time.monotonic() + STARTUP_TIMEOUT_SECONDS
 
         while time.monotonic() < startup_deadline_seconds:
@@ -105,17 +107,16 @@ class ServerTests(unittest.TestCase):
         self.fail('Server did not start')
 
     def stop(self):
-        if self.process is not None:
-            if self.process.poll() is None:
-                self.process.terminate()
+        if self.process.poll() is None:
+            self.process.terminate()
 
-            try:
-                self.process.wait(timeout=PROCESS_EXIT_TIMEOUT_SECONDS)
-            except subprocess.TimeoutExpired:
-                self.process.kill()
-                self.process.wait(timeout=PROCESS_EXIT_TIMEOUT_SECONDS)
+        try:
+            self.process.wait(timeout=PROCESS_EXIT_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait(timeout=PROCESS_EXIT_TIMEOUT_SECONDS)
 
-            self.process.stderr.close()
+        self.process.stderr.close()
 
     def connect(self, timeout_seconds=CONNECTION_TIMEOUT_SECONDS):
         connection = socket.create_connection(('127.0.0.1', self.port), timeout=timeout_seconds)
@@ -129,9 +130,11 @@ class ServerTests(unittest.TestCase):
 
     def request(self, *parts):
         with self.connect() as connection:
-            for part in parts:
+            for index, part in enumerate(parts):
+                if index:
+                    time.sleep(REQUEST_FRAGMENT_DELAY_SECONDS)
+
                 connection.sendall(part)
-                time.sleep(REQUEST_FRAGMENT_DELAY_SECONDS)
 
             return self.read_response(connection)
 
@@ -149,11 +152,6 @@ class ServerTests(unittest.TestCase):
 
         return self.request(header.encode() + b'\r\n' + body)
 
-    def test_existing_file(self):
-        self.start()
-        self.assertEqual(self.request(b'gemini://localhost/existing.gmi\r\n'),
-                         b'20 text/gemini\r\nORIGINAL')
-
     def test_query_does_not_change_path(self):
         self.start()
 
@@ -167,21 +165,21 @@ class ServerTests(unittest.TestCase):
                                  b'20 text/gemini\r\n' + body)
 
     def test_case_insensitive_schemes(self):
-        self.start()
+        self.start(TITAN='TrUe')
 
         for scheme in ('GEMINI', 'GeMiNi'):
             with self.subTest(scheme=scheme):
                 self.assertEqual(self.request(f'{scheme}://localhost/existing.gmi\r\n'.encode()),
                                  b'20 text/gemini\r\nORIGINAL')
 
-        for scheme in ('TITAN', 'TiTaN'):
+        for scheme, body in (('TITAN', b'ONE'), ('TiTaN', b'TWO')):
             with self.subTest(scheme=scheme):
                 response = self.request(
-                    f'{scheme}://localhost/new.gmi;size=4;mime=text/gemini\r\nDATA'.encode(),
+                    f'{scheme}://localhost/new.GmI;size=3;mime=text/gemini\r\n'.encode() + body,
                 )
 
                 self.assertTrue(response.startswith(b'20'), response)
-                self.assertEqual((self.content / 'new.gmi').read_bytes(), b'DATA')
+                self.assertEqual((self.content / 'new.GmI').read_bytes(), body)
 
     def test_valid_authorities(self):
         self.start()
@@ -258,9 +256,7 @@ class ServerTests(unittest.TestCase):
                 self.assertEqual((self.content / name).read_bytes(), b'DATA')
                 self.assertEqual(self.request(f'gemini://localhost/{encoded_path}\r\n'.encode()),
                                  b'20 text/gemini\r\nDATA')
-
-                if encoded_path != name:
-                    self.assertFalse((self.content / encoded_path).exists())
+                self.assertFalse((self.content / encoded_path).exists())
 
     def test_titan_query_is_not_a_parameter(self):
         self.start(TITAN_TOKEN='expected')
@@ -274,7 +270,7 @@ class ServerTests(unittest.TestCase):
         self.assertEqual((self.content / 'existing.gmi').read_bytes(), b'DATA')
 
         response = self.request(
-            b'titan://localhost/existing.gmi?size=4;mime=text/gemini;token=expected\r\nDATA',
+            b'titan://localhost/existing.gmi?size=4;mime=text/gemini;token=expected\r\nFAIL',
         )
 
         self.assertTrue(response.startswith(b'59'), response)
@@ -334,13 +330,7 @@ class ServerTests(unittest.TestCase):
         for port in ('', '0', '-1', '65536', '+1965', '1965junk', ' 1965',
                      '99999999999999999999999999'):
             with self.subTest(port=port):
-                environment = {
-                    key: value for key, value in os.environ.items()
-                    if not key.startswith('TITAN') and key != 'MAPLE_PORT'
-                }
-
-                environment['MAPLE_PORT'] = port
-
+                environment = dict(self.environment, MAPLE_PORT=port)
                 result = subprocess.run(
                     [str(self.binary)], cwd=self.directory, env=environment,
                     capture_output=True, timeout=CONFIGURATION_TIMEOUT_SECONDS,
@@ -368,8 +358,10 @@ class ServerTests(unittest.TestCase):
         self.start()
         self.assertNotIn(b'OUTSIDE', self.request(b'gemini://localhost/linked.gmi\r\n'))
         self.assertNotIn(b'OUTSIDE', self.request(b'gemini://localhost/linked/\r\n'))
-        self.upload('/linked.gmi', b'CHANGED')
-        self.upload('/linked/index.gmi', b'CHANGED')
+        self.assertTrue(self.upload('/linked.gmi', b'CHANGED').startswith(b'50'))
+        self.assertTrue(self.upload('/linked/index.gmi', b'CHANGED').startswith(b'50'))
+        self.assertTrue((self.content / 'linked.gmi').is_symlink())
+        self.assertTrue((self.content / 'linked').is_symlink())
         self.assertEqual((self.directory / 'outside/index.gmi').read_bytes(), b'OUTSIDE')
 
     def test_new_upload_is_visible(self):
@@ -394,7 +386,9 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), b'LEFTOVER')
 
     def test_missing_index(self):
+        (self.content / 'empty').mkdir()
         self.start()
+        self.assertTrue(self.request(b'gemini://localhost/empty/\r\n').startswith(b'51'))
         self.assertTrue(self.request(b'gemini://localhost/missing/\r\n').startswith(b'51'))
 
     def test_malformed_titan_keeps_server_alive(self):
@@ -492,10 +486,7 @@ class ServerTests(unittest.TestCase):
         self.assertEqual((self.content / 'existing.gmi').read_bytes(), b'')
 
     def test_negative_configured_size(self):
-        environment = {**os.environ, 'TITAN': '1', 'TITAN_MAX_SIZE': '-1'}
-
-        environment.pop('MAPLE_PORT', None)
-
+        environment = dict(self.environment, TITAN='1', TITAN_MAX_SIZE='-1')
         result = subprocess.run([str(self.binary)], cwd=self.directory, env=environment,
                                 capture_output=True, timeout=CONFIGURATION_TIMEOUT_SECONDS)
 
@@ -517,8 +508,10 @@ class ServerTests(unittest.TestCase):
 
         with self.connect() as connection:
             connection.sendall(b'titan://localhost/existing.gmi;mime=text/gemini;size=4\r\na')
-            time.sleep(SERVER_SETTLE_SECONDS)
 
+        response_after_disconnect = self.request(b'gemini://localhost/existing.gmi\r\n')
+
+        self.assertEqual(response_after_disconnect, b'20 text/gemini\r\nORIGINAL')
         self.assertEqual((self.content / 'existing.gmi').read_bytes(), b'ORIGINAL')
 
     def test_large_upload(self):
@@ -559,7 +552,8 @@ class ServerTests(unittest.TestCase):
 
         for parameters in (b'size=1;size=1;mime=text/gemini', b'size=1',
                            b'mime=text/gemini', b'size=1;mime=text/plain',
-                           b'size=1;mime=text/gemini;broken'):
+                           b'size=1;mime=text/gemini;broken', b'size=1;mime=text/gemini;',
+                           b'size=1;;mime=text/gemini'):
             with self.subTest(parameters=parameters):
                 response = self.request(b'titan://localhost/existing.gmi;' + parameters + b'\r\nx')
 
@@ -589,44 +583,56 @@ class ServerTests(unittest.TestCase):
     def test_idle_handshake_expires(self):
         self.start()
 
-        with socket.create_connection(('127.0.0.1', self.port), timeout=IDLE_CONNECTION_TIMEOUT_SECONDS):
+        with socket.create_connection(('127.0.0.1', self.port), timeout=IDLE_CONNECTION_TIMEOUT_SECONDS) as idle:
+            start_time_seconds = time.monotonic()
+
             with self.connect(timeout_seconds=REQUEST_EXPIRY_TIMEOUT_SECONDS) as connection:
+                self.assertGreaterEqual(time.monotonic() - start_time_seconds, MINIMUM_REQUEST_LIFETIME_SECONDS)
+                self.assertEqual(idle.recv(1), b'')
                 connection.sendall(b'gemini://localhost/\r\n')
                 self.assertIn(b'INDEX', self.read_response(connection))
 
     def test_slow_header_has_absolute_deadline(self):
-        maximum_header_fragments = 14
-        header_poll_interval_seconds = 0.5
+        fragment_interval_seconds = 0.5
 
         self.start()
 
         start_time_seconds = time.monotonic()
-        closed = False
+        fragments_sent = 0
 
         with self.connect(timeout_seconds=REQUEST_EXPIRY_TIMEOUT_SECONDS) as connection:
-            for _ in range(maximum_header_fragments):
+            connection.settimeout(fragment_interval_seconds)
+
+            while time.monotonic() - start_time_seconds < REQUEST_EXPIRY_TIMEOUT_SECONDS:
                 try:
                     connection.sendall(b'g')
 
-                    if select.select([connection], [], [], header_poll_interval_seconds)[0]:
-                        closed = connection.recv(RESPONSE_PREFIX_BYTES) == b''
+                    fragments_sent += 1
 
-                        break
-                except (OSError, ssl.SSLError):
-                    closed = True
+                    self.assertEqual(connection.recv(RESPONSE_PREFIX_BYTES), b'')
 
                     break
+                except socket.timeout:
+                    continue
+                except (BrokenPipeError, ConnectionResetError, ssl.SSLEOFError):
+                    break
 
-        self.assertTrue(closed)
-        self.assertLess(time.monotonic() - start_time_seconds, REQUEST_EXPIRY_TIMEOUT_SECONDS)
+        lifetime_seconds = time.monotonic() - start_time_seconds
+
+        self.assertGreater(fragments_sent, 1)
+        self.assertGreaterEqual(lifetime_seconds, MINIMUM_REQUEST_LIFETIME_SECONDS)
+        self.assertLess(lifetime_seconds, REQUEST_EXPIRY_TIMEOUT_SECONDS)
         self.assertTrue(self.request(b'gemini://localhost/\r\n').startswith(b'20'))
 
     def test_stalled_upload_expires_without_truncation(self):
         self.start()
 
         with self.connect(timeout_seconds=TRANSFER_EXPIRY_TIMEOUT_SECONDS) as connection:
+            start_time_seconds = time.monotonic()
+
             connection.sendall(b'titan://localhost/existing.gmi;mime=text/gemini;size=4\r\na')
             self.assertEqual(connection.recv(RESPONSE_PREFIX_BYTES), b'')
+            self.assertGreaterEqual(time.monotonic() - start_time_seconds, MINIMUM_TRANSFER_LIFETIME_SECONDS)
 
         self.assertEqual((self.content / 'existing.gmi').read_bytes(), b'ORIGINAL')
         self.assertTrue(self.request(b'gemini://localhost/\r\n').startswith(b'20'))
@@ -683,11 +689,17 @@ class ServerTests(unittest.TestCase):
         self.start()
 
         with self.connect(timeout_seconds=TRANSFER_EXPIRY_TIMEOUT_SECONDS) as connection:
+            start_time_seconds = time.monotonic()
+
             connection.sendall(b'gemini://localhost/large.gmi\r\n')
-            time.sleep(SERVER_SETTLE_SECONDS)
+
+            with connection.makefile('rb') as stream:
+                self.assertEqual(stream.readline(), b'20 text/gemini\r\n')
+                self.assertEqual(stream.read(1), b'\0')
 
             # Allow initial ciphertext buffering before the inactivity window begins.
             with self.connect(timeout_seconds=QUEUED_REQUEST_TIMEOUT_SECONDS) as second:
+                self.assertGreaterEqual(time.monotonic() - start_time_seconds, MINIMUM_TRANSFER_LIFETIME_SECONDS)
                 second.sendall(b'gemini://localhost/\r\n')
                 self.assertIn(b'INDEX', self.read_response(second))
 
